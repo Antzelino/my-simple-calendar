@@ -3,9 +3,16 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="theme-color" content="#ffffff">
     <title>Calendar</title>
     <style>
         * { box-sizing: border-box; }
+
+        html {
+            overflow-anchor: none;
+        }
 
         :root {
             --cell:    min(70px, calc((100vw - 48px) / 9));
@@ -17,7 +24,7 @@
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
             margin: 0;
             padding: 20px;
-            padding-bottom: 120px;
+            padding-bottom: calc(120px + env(safe-area-inset-bottom, 0px));
             background: #ffffff;
         }
 
@@ -112,8 +119,8 @@
 
         #back-to-today {
             position: fixed;
-            bottom: 30px;
-            right: 30px;
+            bottom: calc(30px + env(safe-area-inset-bottom, 0px));
+            right: max(30px, env(safe-area-inset-right, 0px));
             padding: 14px 28px;
             background-color: #007bff;
             color: white;
@@ -175,6 +182,8 @@
         let firstDate = null;
         let lastDate  = null;
         let lastScrollTop = 0;
+        let pendingPastLoad = false;
+        let scrollIdleTimer = null;
         const calendarBody = document.getElementById('calendar-body');
 
         function getViewportHeight() {
@@ -287,27 +296,19 @@
             if (isLoadingPast) return;
             isLoadingPast = true;
             const loadFrom = new Date(firstDate);
-
-            // Defer DOM work so the browser compositor finishes the current
-            // scroll frame first — keeps iOS momentum scroll uninterrupted.
-            setTimeout(() => {
-                const fragment = document.createDocumentFragment();
-                for (let i = PAST_LOAD_WEEKS; i >= 1; i--) {
-                    const d = new Date(loadFrom);
-                    d.setDate(loadFrom.getDate() - i * 7);
-                    fragment.appendChild(createWeekRow(d));
-                }
-                // Capture height before insert, then compensate immediately
-                // after — synchronously, before the browser paints — so the
-                // visible rows never jump. More reliable than overflow-anchor
-                // on window-level scroll across all mobile browsers.
-                const prevHeight = document.documentElement.scrollHeight;
-                calendarBody.insertBefore(fragment, calendarBody.firstChild);
-                window.scrollBy(0, document.documentElement.scrollHeight - prevHeight);
-                lastScrollTop = window.scrollY;
-                updateBackToTodayVisibility();
-                isLoadingPast = false;
-            }, 0);
+            const fragment = document.createDocumentFragment();
+            for (let i = PAST_LOAD_WEEKS; i >= 1; i--) {
+                const d = new Date(loadFrom);
+                d.setDate(loadFrom.getDate() - i * 7);
+                fragment.appendChild(createWeekRow(d));
+            }
+            const prevHeight = document.documentElement.scrollHeight;
+            calendarBody.insertBefore(fragment, calendarBody.firstChild);
+            const delta = document.documentElement.scrollHeight - prevHeight;
+            if (delta > 0) window.scrollBy(0, delta);
+            lastScrollTop = window.scrollY;
+            updateBackToTodayVisibility();
+            isLoadingPast = false;
         }
 
         function loadMoreFuture() {
@@ -325,13 +326,27 @@
             isLoadingFuture = false;
         }
 
+        function flushPendingPastLoad() {
+            clearTimeout(scrollIdleTimer);
+            scrollIdleTimer = null;
+            if (!pendingPastLoad || isLoadingPast) return;
+            pendingPastLoad = false;
+            loadMorePast();
+        }
+
+        /** Past rows use scrollBy(); doing that during iOS momentum scroll can stop the scroll. Wait until scrolling settles. */
+        function schedulePastLoadAfterScrollSettles() {
+            clearTimeout(scrollIdleTimer);
+            scrollIdleTimer = setTimeout(flushPendingPastLoad, 150);
+        }
+
         const btn = document.getElementById('back-to-today');
 
         function updateButtonPosition() {
             const vv = window.visualViewport;
             if (!vv) return;
             const gap = window.innerHeight - (vv.offsetTop + vv.height);
-            btn.style.bottom = (30 + gap) + 'px';
+            btn.style.bottom = `calc(30px + env(safe-area-inset-bottom, 0px) + ${gap}px)`;
         }
 
         function updateBackToTodayVisibility() {
@@ -348,6 +363,7 @@
             const targetTop = window.scrollY + rect.top - ((clientHeight - rect.height) / 2);
             isAutoCentering = true;
             window.scrollTo({ top: Math.max(0, targetTop), behavior });
+            lastScrollTop = window.scrollY;
             requestAnimationFrame(() => {
                 lastScrollTop = window.scrollY;
                 isAutoCentering = false;
@@ -358,8 +374,7 @@
         if (window.visualViewport) {
             window.visualViewport.addEventListener('resize', () => {
                 updateButtonPosition();
-                if (!hasUserScrolled) scrollTodayToCenter();
-                else updateBackToTodayVisibility();
+                updateBackToTodayVisibility();
             });
             window.visualViewport.addEventListener('scroll', updateButtonPosition);
             updateButtonPosition();
@@ -371,18 +386,24 @@
             const scrollTop = window.scrollY;
             const clientHeight = getViewportHeight();
             const scrollHeight = document.documentElement.scrollHeight;
-            const pastThreshold   = Math.max(clientHeight * 2, 800);
-            const futureThreshold = Math.max(200, clientHeight * 0.5);
+            const pastEdge = Math.max(200, clientHeight * 0.35);
+            const futureThreshold = Math.max(200, clientHeight * 0.35);
             const direction = scrollTop > lastScrollTop ? 'down' : scrollTop < lastScrollTop ? 'up' : 'none';
 
-            if (hasUserScrolled) {
-                if (direction === 'up' && scrollTop < pastThreshold) loadMorePast();
-                else if (direction === 'down' && scrollTop + clientHeight > scrollHeight - futureThreshold) loadMoreFuture();
+            if (hasUserScrolled && !isAutoCentering) {
+                if (direction === 'up' && scrollTop < pastEdge && lastScrollTop >= pastEdge) {
+                    pendingPastLoad = true;
+                    schedulePastLoadAfterScrollSettles();
+                } else if (direction === 'down' && scrollTop + clientHeight > scrollHeight - futureThreshold && lastScrollTop + clientHeight <= scrollHeight - futureThreshold) {
+                    loadMoreFuture();
+                }
             }
 
             lastScrollTop = scrollTop;
             updateBackToTodayVisibility();
         }
+
+        window.addEventListener('scrollend', flushPendingPastLoad, { passive: true });
 
         document.getElementById('back-to-today').addEventListener('click', () => {
             scrollTodayToCenter('smooth');
@@ -390,22 +411,10 @@
 
         generateWeeksAround(today, INITIAL_WEEKS_BEFORE, INITIAL_WEEKS_AFTER);
 
-        /*
-         * FIX 3 (today not centered): replace the single requestAnimationFrame
-         * with a ResizeObserver on the calendar body.
-         *
-         * The old single-rAF fired before the browser had computed the table's
-         * layout, so getBoundingClientRect() returned top:0 for every row.
-         * That made targetTop negative, Math.max(0,...) clamped it to 0, and
-         * scrollTo(0) did nothing — today ended up at the top, not the center.
-         *
-         * ResizeObserver fires *after* layout is fully computed (by spec), so
-         * getBoundingClientRect() is guaranteed to return the real position.
-         * One rAF after that (for the scroll listener) is plenty.
-         */
         const initObserver = new ResizeObserver(() => {
             initObserver.disconnect();
             scrollTodayToCenter();
+            lastScrollTop = window.scrollY;
             requestAnimationFrame(() => {
                 window.addEventListener('scroll', handleScroll, { passive: true });
                 updateBackToTodayVisibility();
