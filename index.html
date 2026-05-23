@@ -182,8 +182,6 @@
         let firstDate = null;
         let lastDate  = null;
         let lastScrollTop = 0;
-        let pendingPastLoad = false;
-        let scrollIdleTimer = null;
         const calendarBody = document.getElementById('calendar-body');
 
         function getViewportHeight() {
@@ -295,6 +293,8 @@
         function loadMorePast() {
             if (isLoadingPast) return;
             isLoadingPast = true;
+            const anchorRow = calendarBody.firstElementChild;
+            const anchorTop = anchorRow ? anchorRow.getBoundingClientRect().top : 0;
             const loadFrom = new Date(firstDate);
             const fragment = document.createDocumentFragment();
             for (let i = PAST_LOAD_WEEKS; i >= 1; i--) {
@@ -302,10 +302,11 @@
                 d.setDate(loadFrom.getDate() - i * 7);
                 fragment.appendChild(createWeekRow(d));
             }
-            const prevHeight = document.documentElement.scrollHeight;
             calendarBody.insertBefore(fragment, calendarBody.firstChild);
-            const delta = document.documentElement.scrollHeight - prevHeight;
-            if (delta > 0) window.scrollBy(0, delta);
+            if (anchorRow) {
+                const shift = anchorRow.getBoundingClientRect().top - anchorTop;
+                if (shift !== 0) window.scrollBy(0, shift);
+            }
             lastScrollTop = window.scrollY;
             updateBackToTodayVisibility();
             isLoadingPast = false;
@@ -324,20 +325,6 @@
             calendarBody.appendChild(fragment);
             lastScrollTop = window.scrollY;
             isLoadingFuture = false;
-        }
-
-        function flushPendingPastLoad() {
-            clearTimeout(scrollIdleTimer);
-            scrollIdleTimer = null;
-            if (!pendingPastLoad || isLoadingPast) return;
-            pendingPastLoad = false;
-            loadMorePast();
-        }
-
-        /** Past rows use scrollBy(); doing that during iOS momentum scroll can stop the scroll. Wait until scrolling settles. */
-        function schedulePastLoadAfterScrollSettles() {
-            clearTimeout(scrollIdleTimer);
-            scrollIdleTimer = setTimeout(flushPendingPastLoad, 150);
         }
 
         const btn = document.getElementById('back-to-today');
@@ -386,15 +373,14 @@
             const scrollTop = window.scrollY;
             const clientHeight = getViewportHeight();
             const scrollHeight = document.documentElement.scrollHeight;
-            const pastEdge = Math.max(200, clientHeight * 0.35);
-            const futureThreshold = Math.max(200, clientHeight * 0.35);
+            const pastPreload = Math.max(800, clientHeight * 3);
+            const futureEdge = Math.max(200, clientHeight * 0.35);
             const direction = scrollTop > lastScrollTop ? 'down' : scrollTop < lastScrollTop ? 'up' : 'none';
 
             if (hasUserScrolled && !isAutoCentering) {
-                if (direction === 'up' && scrollTop < pastEdge && lastScrollTop >= pastEdge) {
-                    pendingPastLoad = true;
-                    schedulePastLoadAfterScrollSettles();
-                } else if (direction === 'down' && scrollTop + clientHeight > scrollHeight - futureThreshold && lastScrollTop + clientHeight <= scrollHeight - futureThreshold) {
+                if (direction === 'up' && scrollTop < pastPreload && !isLoadingPast) {
+                    loadMorePast();
+                } else if (direction === 'down' && scrollTop + clientHeight > scrollHeight - futureEdge && lastScrollTop + clientHeight <= scrollHeight - futureEdge) {
                     loadMoreFuture();
                 }
             }
@@ -402,8 +388,6 @@
             lastScrollTop = scrollTop;
             updateBackToTodayVisibility();
         }
-
-        window.addEventListener('scrollend', flushPendingPastLoad, { passive: true });
 
         document.getElementById('back-to-today').addEventListener('click', () => {
             scrollTodayToCenter('smooth');
