@@ -293,8 +293,8 @@
         function loadMorePast() {
             if (isLoadingPast) return;
             isLoadingPast = true;
-            const anchorRow = calendarBody.firstElementChild;
-            const anchorTop = anchorRow ? anchorRow.getBoundingClientRect().top : 0;
+            const prevScrollTop = window.scrollY;
+            const prevHeight = document.documentElement.scrollHeight;
             const loadFrom = new Date(firstDate);
             const fragment = document.createDocumentFragment();
             for (let i = PAST_LOAD_WEEKS; i >= 1; i--) {
@@ -303,10 +303,8 @@
                 fragment.appendChild(createWeekRow(d));
             }
             calendarBody.insertBefore(fragment, calendarBody.firstChild);
-            if (anchorRow) {
-                const shift = anchorRow.getBoundingClientRect().top - anchorTop;
-                if (shift !== 0) window.scrollBy(0, shift);
-            }
+            const heightAdded = document.documentElement.scrollHeight - prevHeight;
+            if (heightAdded > 0) window.scrollTo(0, prevScrollTop + heightAdded);
             lastScrollTop = window.scrollY;
             updateBackToTodayVisibility();
             isLoadingPast = false;
@@ -373,14 +371,21 @@
             const scrollTop = window.scrollY;
             const clientHeight = getViewportHeight();
             const scrollHeight = document.documentElement.scrollHeight;
-            const pastPreload = Math.max(800, clientHeight * 3);
-            const futureEdge = Math.max(200, clientHeight * 0.35);
+            const scrollBottom = scrollTop + clientHeight;
+            const lastScrollBottom = lastScrollTop + clientHeight;
+            const preloadBuffer = Math.max(800, clientHeight * 2);
+            const hardEdge = Math.max(80, clientHeight * 0.15);
             const direction = scrollTop > lastScrollTop ? 'down' : scrollTop < lastScrollTop ? 'up' : 'none';
 
             if (hasUserScrolled && !isAutoCentering) {
-                if (direction === 'up' && scrollTop < pastPreload && !isLoadingPast) {
+                const crossedPastBuffer = scrollTop < preloadBuffer && lastScrollTop >= preloadBuffer;
+                const crossedFutureBuffer = scrollBottom > scrollHeight - preloadBuffer && lastScrollBottom <= scrollHeight - preloadBuffer;
+                const atTopHardEdge = scrollTop < hardEdge && lastScrollTop >= hardEdge;
+                const atBottomHardEdge = scrollBottom > scrollHeight - hardEdge && lastScrollBottom <= scrollHeight - hardEdge;
+
+                if (direction === 'up' && !isLoadingPast && (crossedPastBuffer || atTopHardEdge)) {
                     loadMorePast();
-                } else if (direction === 'down' && scrollTop + clientHeight > scrollHeight - futureEdge && lastScrollTop + clientHeight <= scrollHeight - futureEdge) {
+                } else if (direction === 'down' && !isLoadingFuture && (crossedFutureBuffer || atBottomHardEdge)) {
                     loadMoreFuture();
                 }
             }
