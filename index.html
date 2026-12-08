@@ -571,6 +571,13 @@
         window.addEventListener('pageshow', () => {
             if (!hasUserScrolled) scrollTodayToCenter();
         }, { once: true });
+
+        // Offline copy: lets the page open from the phone without the network.
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js').catch(() => {});
+            });
+        }
     </script>
 </body>
 </html>
